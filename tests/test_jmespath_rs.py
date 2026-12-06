@@ -260,3 +260,101 @@ def test_exception_aliases_and_hierarchy():
         jmespath_rs.search("no_such_func(@)", {})
     with pytest.raises(exceptions.EmptyExpressionError):
         jmespath_rs.compile("")
+
+
+def test_patch_exception_hierarchy_matches_upstream():
+    """Regression test for P0-1: patched jmespath errors are catchable by both upstream and rs."""
+    if not REAL_JMESPATH_MODULES:
+        pytest.skip("upstream jmespath package not installed in this environment")
+
+    try:
+        sys.modules.update(REAL_JMESPATH_MODULES)
+        import jmespath as real_jp  # type: ignore[import-untyped]
+        from jmespath import exceptions as up_exc  # type: ignore[import-untyped]
+
+        assert jmespath_rs.patch() is True
+
+        # Compile-time errors via patched jmespath.compile()
+        cases = [
+            ("bad..expr", up_exc.ParseError, exceptions.ParseError),
+            ("", up_exc.EmptyExpressionError, exceptions.EmptyExpressionError),
+            ("a |", up_exc.IncompleteExpressionError, exceptions.IncompleteExpressionError),
+            ("'unterminated", up_exc.LexerError, exceptions.LexerError),
+        ]
+        for expr, up_cls, rs_cls in cases:
+            with pytest.raises(up_exc.JMESPathError) as exc_info:
+                real_jp.compile(expr)
+            err = exc_info.value
+            assert isinstance(err, up_cls)
+            assert isinstance(err, rs_cls)
+            assert isinstance(err, exceptions.JMESPathError)
+
+        # Runtime errors via patched jmespath.search() and CompiledExpression.search()
+        runtime_cases = [
+            ("no_such_func(@)", {}, up_exc.UnknownFunctionError, exceptions.UnknownFunctionError),
+            ("length(`1`)", {}, up_exc.JMESPathTypeError, exceptions.JMESPathTypeError),
+            ("length(a, b)", {"a": [1], "b": [2]}, up_exc.ArityError, exceptions.ArityError),
+            ("merge()", {}, up_exc.VariadictArityError, exceptions.VariadicArityError),
+        ]
+        for expr, data, up_cls, rs_cls in runtime_cases:
+            with pytest.raises(up_exc.JMESPathError) as exc_info:
+                real_jp.search(expr, data)
+            err = exc_info.value
+            assert isinstance(err, up_cls)
+            assert isinstance(err, rs_cls)
+            assert isinstance(err, exceptions.JMESPathError)
+
+            compiled = real_jp.compile(expr)
+            with pytest.raises(up_exc.JMESPathError) as exc_info2:
+                compiled.search(data)
+            assert isinstance(exc_info2.value, up_cls)
+            assert isinstance(exc_info2.value, rs_cls)
+    finally:
+        jmespath_rs.unpatch()
+        sys.modules.update(ALIASED_JMESPATH_MODULES)
+
+
+def test_search_json_arbitrary_precision_integers():
+    """Regression test for P1-4: >64-bit JSON integers stay exact Python int in search_json()."""
+    pos_big = 99999999999999999999999999
+    neg_big = -99999999999999999999999999
+    huge = 10**100 + 12345678901234567890123456789
+    u64_plus_1 = (1 << 64)
+    i64_minus_1 = -(1 << 63) - 1
+
+    raw = (
+        f'{{"pos": {pos_big}, "neg": {neg_big}, "huge": {huge}, '
+        f'"u64p1": {u64_plus_1}, "i64m1": {i64_minus_1}, "flt": 1e26, "small": 42}}'
+    ).encode()
+
+    for key, expected in [
+        ("pos", pos_big),
+        ("neg", neg_big),
+        ("huge", huge),
+        ("u64p1", u64_plus_1),
+        ("i64m1", i64_minus_1),
+    ]:
+        got = jmespath_rs.search_json(key, raw)
+        assert type(got) is int, f"{key}: expected int, got {type(got)} ({got!r})"
+        assert got == expected
+
+    # Scientific notation / floats remain float
+    flt = jmespath_rs.search_json("flt", raw)
+    assert type(flt) is float
+    assert flt == 1e26
+
+    # Comparisons and functions on >64-bit ints
+    assert jmespath_rs.search_json("pos == pos", raw) is True
+    assert jmespath_rs.search_json("pos > neg", raw) is True
+    assert jmespath_rs.search_json("neg < small", raw) is True
+    assert jmespath_rs.search_json("huge > pos", raw) is True
+    abs_neg = jmespath_rs.search_json("abs(neg)", raw)
+    assert type(abs_neg) is int and abs_neg == pos_big
+
+    # Large object (>32 keys) path in BValVisitor
+    large_fields = ",".join(f'"k{i}": {i}' for i in range(40))
+    large_raw = f'{{{large_fields}, "big": {pos_big}, "nbig": {neg_big}}}'.encode()
+    assert jmespath_rs.search_json("big", large_raw) == pos_big
+    assert type(jmespath_rs.search_json("big", large_raw)) is int
+    assert jmespath_rs.search_json("nbig", large_raw) == neg_big
+    assert type(jmespath_rs.search_json("nbig", large_raw)) is int

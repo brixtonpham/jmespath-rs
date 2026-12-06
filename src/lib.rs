@@ -368,4 +368,33 @@ mod tests {
         assert_eq!(search_json_bytes("length(s)", data).unwrap(), json!(3));
         assert_eq!(search_json_bytes("reverse(s)", data).unwrap(), json!("b✓a"));
     }
+
+    #[test]
+    fn test_arbitrary_precision_integers_in_search_json() {
+        let pos = "99999999999999999999999999";
+        let neg = "-99999999999999999999999999";
+        let data = format!(r#"{{"pos": {pos}, "neg": {neg}, "pos2": {pos}}}"#);
+        let bytes = data.as_bytes();
+
+        let out_pos = search_json_bytes("pos", bytes).unwrap();
+        assert_eq!(out_pos.as_number().unwrap().as_str(), pos);
+
+        let out_neg = search_json_bytes("neg", bytes).unwrap();
+        assert_eq!(out_neg.as_number().unwrap().as_str(), neg);
+
+        assert_eq!(
+            search_json_bytes("pos == pos2", bytes).unwrap(),
+            json!(true)
+        );
+        assert_eq!(search_json_bytes("pos > neg", bytes).unwrap(), json!(true));
+        assert_eq!(search_json_bytes("neg < `0`", bytes).unwrap(), json!(true));
+        assert_eq!(
+            search_json_bytes("abs(neg)", bytes)
+                .unwrap()
+                .as_number()
+                .unwrap()
+                .as_str(),
+            pos
+        );
+    }
 }

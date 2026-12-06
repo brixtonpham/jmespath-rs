@@ -3,7 +3,14 @@ use serde_json::Value;
 #[cfg(feature = "python")]
 use pyo3::prelude::*;
 #[cfg(feature = "python")]
-use pyo3::types::{PyBool, PyDict, PyList};
+use pyo3::types::{PyBool, PyDict, PyInt, PyList};
+
+/// Returns `true` if `s` is a valid JSON integer lexeme (optional leading `-` followed by ASCII
+/// digits, with no decimal point or exponent).
+pub(crate) fn is_json_integer_str(s: &str) -> bool {
+    let digits = s.strip_prefix('-').unwrap_or(s);
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
 
 /// Comparison operators supported by JMESPath comparator expressions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -309,6 +316,8 @@ pub fn json_value_to_py<'py>(py: Python<'py>, val: &Value) -> PyResult<Bound<'py
                 Ok(i.into_pyobject(py)?.into_any())
             } else if let Some(u) = n.as_u64() {
                 Ok(u.into_pyobject(py)?.into_any())
+            } else if is_json_integer_str(n.as_str()) {
+                py.get_type::<PyInt>().call1((n.as_str(),))
             } else if let Some(f) = n.as_f64() {
                 Ok(f.into_pyobject(py)?.into_any())
             } else {

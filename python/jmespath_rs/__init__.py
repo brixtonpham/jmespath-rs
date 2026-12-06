@@ -9,7 +9,7 @@ from jmespath_rs import _core, ast, exceptions, functions, lexer, parser, visito
 from jmespath_rs.parser import ParsedResult
 from jmespath_rs.visitor import Options
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 _PATCH_LOCK = threading.Lock()
 _PATCH_ORIGINALS: dict[str, Any] | None = None

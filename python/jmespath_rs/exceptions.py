@@ -1,16 +1,39 @@
 from jmespath_rs.compat import with_str_method
 
+try:
+    import jmespath.exceptions as _upstream_exceptions  # type: ignore[import-untyped]
+except ImportError:
+    _upstream_exceptions = None
 
-class JMESPathError(ValueError):
+if getattr(_upstream_exceptions, "__name__", None) == __name__:
+    _upstream_exceptions = None
+
+
+def _bases(primary: type, upstream_name: str) -> tuple[type, ...]:
+    if _upstream_exceptions is not None:
+        upstream_cls = getattr(_upstream_exceptions, upstream_name, None)
+        if isinstance(upstream_cls, type) and issubclass(upstream_cls, BaseException):
+            return (primary, upstream_cls)
+    return (primary,)
+
+
+_JMESPATH_ERROR_BASE: type = (
+    _upstream_exceptions.JMESPathError
+    if _upstream_exceptions is not None and hasattr(_upstream_exceptions, "JMESPathError")
+    else ValueError
+)
+
+
+class JMESPathError(_JMESPATH_ERROR_BASE):
     pass
 
 
 @with_str_method
-class ParseError(JMESPathError):
+class ParseError(*_bases(JMESPathError, "ParseError")):
     _ERROR_MESSAGE = "Invalid jmespath expression"
 
     def __init__(self, lex_position, token_value, token_type, msg=_ERROR_MESSAGE):
-        super().__init__(lex_position, token_value, token_type)
+        ValueError.__init__(self, lex_position, token_value, token_type)
         self.lex_position = lex_position
         self.token_value = token_value
         self.token_type = token_type.upper()
@@ -27,7 +50,7 @@ class ParseError(JMESPathError):
 
 
 @with_str_method
-class IncompleteExpressionError(ParseError):
+class IncompleteExpressionError(*_bases(ParseError, "IncompleteExpressionError")):
     def set_expression(self, expression):
         self.expression = expression
         self.lex_position = len(expression)
@@ -43,12 +66,12 @@ class IncompleteExpressionError(ParseError):
 
 
 @with_str_method
-class LexerError(ParseError):
+class LexerError(*_bases(ParseError, "LexerError")):
     def __init__(self, lexer_position, lexer_value, message, expression=None):
         self.lexer_position = lexer_position
         self.lexer_value = lexer_value
         self.message = message
-        super().__init__(lexer_position, lexer_value, message)
+        ParseError.__init__(self, lexer_position, lexer_value, message)
         self.expression = expression
 
     def __str__(self):
@@ -57,7 +80,7 @@ class LexerError(ParseError):
 
 
 @with_str_method
-class ArityError(ParseError):
+class ArityError(*_bases(ParseError, "ArityError")):
     def __init__(self, expected, actual, name):
         self.expected_arity = expected
         self.actual_arity = actual
@@ -78,7 +101,7 @@ class ArityError(ParseError):
 
 
 @with_str_method
-class VariadictArityError(ArityError):
+class VariadictArityError(*_bases(ArityError, "VariadictArityError")):
     def __str__(self):
         plural = self._pluralize("argument", self.expected_arity)
         return (
@@ -92,7 +115,7 @@ VariadicArityError = VariadictArityError
 
 
 @with_str_method
-class JMESPathTypeError(JMESPathError):
+class JMESPathTypeError(*_bases(JMESPathError, "JMESPathTypeError")):
     def __init__(self, function_name, current_value, actual_type, expected_types):
         self.function_name = function_name
         self.current_value = current_value
@@ -107,10 +130,10 @@ class JMESPathTypeError(JMESPathError):
         )
 
 
-class EmptyExpressionError(JMESPathError):
+class EmptyExpressionError(*_bases(JMESPathError, "EmptyExpressionError")):
     def __init__(self):
-        super().__init__("Invalid JMESPath expression: cannot be empty.")
+        ValueError.__init__(self, "Invalid JMESPath expression: cannot be empty.")
 
 
-class UnknownFunctionError(JMESPathError):
+class UnknownFunctionError(*_bases(JMESPathError, "UnknownFunctionError")):
     pass

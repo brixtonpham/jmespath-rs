@@ -5,7 +5,7 @@ use std::fmt;
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Number, Value};
 
-use crate::ast::{Ast, Comparator};
+use crate::ast::{is_json_integer_str, Ast, Comparator};
 use crate::error::JmesPathError;
 
 /// Zero-copy borrowed JSON value deserialized directly from `&'de [u8]` via `serde_json`.
@@ -18,6 +18,7 @@ enum BVal<'de> {
     Bool(bool),
     Int(i64),
     Uint(u64),
+    BigInt(Cow<'de, str>),
     Float(f64),
     Str(Cow<'de, str>),
     Array(Vec<BVal<'de>>),
@@ -26,6 +27,7 @@ enum BVal<'de> {
 }
 
 const SMALL_OBJ_THRESHOLD: usize = 32;
+const SERDE_JSON_NUMBER_TOKEN: &str = "$serde_json::private::Number";
 
 impl<'de> BVal<'de> {
     fn into_value(self) -> Value {
@@ -34,6 +36,10 @@ impl<'de> BVal<'de> {
             BVal::Bool(b) => Value::Bool(b),
             BVal::Int(i) => Value::Number(Number::from(i)),
             BVal::Uint(u) => Value::Number(Number::from(u)),
+            BVal::BigInt(s) => s
+                .parse::<Number>()
+                .map(Value::Number)
+                .unwrap_or(Value::Null),
             BVal::Float(f) => Number::from_f64(f)
                 .map(Value::Number)
                 .unwrap_or(Value::Null),
@@ -56,6 +62,11 @@ impl<'de> BVal<'de> {
             BVal::Bool(b) => Value::Bool(*b),
             BVal::Int(i) => Value::Number(Number::from(*i)),
             BVal::Uint(u) => Value::Number(Number::from(*u)),
+            BVal::BigInt(s) => s
+                .as_ref()
+                .parse::<Number>()
+                .map(Value::Number)
+                .unwrap_or(Value::Null),
             BVal::Float(f) => Number::from_f64(*f)
                 .map(Value::Number)
                 .unwrap_or(Value::Null),
@@ -156,7 +167,32 @@ impl<'de> Deserialize<'de> for BVal<'de> {
             }
 
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let Some(BorrowedStr(first_key)) = map.next_key::<BorrowedStr<'de>>()? else {
+                    return Ok(BVal::SmallObject(Vec::new()));
+                };
+                if first_key.as_ref() == SERDE_JSON_NUMBER_TOKEN {
+                    let BorrowedStr(raw) = map.next_value::<BorrowedStr<'de>>()?;
+                    if is_json_integer_str(raw.as_ref()) {
+                        if let Ok(i) = raw.parse::<i64>() {
+                            return Ok(BVal::Int(i));
+                        }
+                        if let Ok(u) = raw.parse::<u64>() {
+                            return Ok(BVal::Uint(u));
+                        }
+                        return Ok(BVal::BigInt(raw));
+                    }
+                    let f = raw
+                        .parse::<f64>()
+                        .map_err(|_| de::Error::custom("invalid JSON number"))?;
+                    if !f.is_finite() {
+                        return Err(de::Error::custom("number out of range"));
+                    }
+                    return Ok(BVal::Float(f));
+                }
+
+                let first_val: BVal<'de> = map.next_value()?;
                 let mut pairs: Vec<(Cow<'de, str>, BVal<'de>)> = Vec::with_capacity(8);
+                pairs.push((first_key, first_val));
                 let mut large: Option<Map<String, Value>> = None;
 
                 while let Some(BorrowedStr(key)) = map.next_key::<BorrowedStr<'de>>()? {
@@ -225,7 +261,7 @@ impl<'a, 'de> JVal<'a, 'de> {
                 BVal::Array(a) => a.is_empty(),
                 BVal::SmallObject(o) => o.is_empty(),
                 BVal::LargeObject(m) => m.is_empty(),
-                BVal::Int(_) | BVal::Uint(_) | BVal::Float(_) => false,
+                BVal::Int(_) | BVal::Uint(_) | BVal::BigInt(_) | BVal::Float(_) => false,
             },
             JVal::VRef(v) => val_is_false(v),
             JVal::Owned(v) => val_is_false(v),
@@ -241,7 +277,7 @@ impl<'a, 'de> JVal<'a, 'de> {
     fn is_number(&self) -> bool {
         matches!(
             self,
-            JVal::BRef(BVal::Int(_) | BVal::Uint(_) | BVal::Float(_))
+            JVal::BRef(BVal::Int(_) | BVal::Uint(_) | BVal::BigInt(_) | BVal::Float(_))
                 | JVal::VRef(Value::Number(_))
                 | JVal::Owned(Value::Number(_))
         )
@@ -262,16 +298,19 @@ impl<'a, 'de> JVal<'a, 'de> {
         }
     }
 
-    fn as_num(&self) -> Option<NumKind> {
+    fn as_num(&self) -> Option<NumKind<'_>> {
         match self {
             JVal::BRef(BVal::Int(i)) => Some(NumKind::Int(*i)),
             JVal::BRef(BVal::Uint(u)) => Some(NumKind::Uint(*u)),
+            JVal::BRef(BVal::BigInt(s)) => Some(NumKind::BigInt(s.as_ref())),
             JVal::BRef(BVal::Float(f)) => Some(NumKind::Float(*f)),
             JVal::VRef(Value::Number(n)) | JVal::Owned(Value::Number(n)) => {
                 if let Some(i) = n.as_i64() {
                     Some(NumKind::Int(i))
                 } else if let Some(u) = n.as_u64() {
                     Some(NumKind::Uint(u))
+                } else if is_json_integer_str(n.as_str()) {
+                    Some(NumKind::BigInt(n.as_str()))
                 } else {
                     n.as_f64().map(NumKind::Float)
                 }
@@ -285,7 +324,7 @@ impl<'a, 'de> JVal<'a, 'de> {
             JVal::BRef(b) => match b {
                 BVal::Null => "null",
                 BVal::Bool(_) => "boolean",
-                BVal::Int(_) | BVal::Uint(_) | BVal::Float(_) => "number",
+                BVal::Int(_) | BVal::Uint(_) | BVal::BigInt(_) | BVal::Float(_) => "number",
                 BVal::Str(_) => "string",
                 BVal::Array(_) => "array",
                 BVal::SmallObject(_) | BVal::LargeObject(_) => "object",
@@ -418,32 +457,62 @@ impl<'a, 'de> JVal<'a, 'de> {
 }
 
 #[derive(Clone, Copy)]
-enum NumKind {
+enum NumKind<'a> {
     Int(i64),
     Uint(u64),
+    BigInt(&'a str),
     Float(f64),
 }
 
-impl NumKind {
+fn cmp_decimal_int_strs(a: &str, b: &str) -> Ordering {
+    let (a_neg, a_digits) = match a.strip_prefix('-') {
+        Some(d) => (true, d),
+        None => (false, a),
+    };
+    let (b_neg, b_digits) = match b.strip_prefix('-') {
+        Some(d) => (true, d),
+        None => (false, b),
+    };
+    match (a_neg, b_neg) {
+        (true, false) => Ordering::Less,
+        (false, true) => Ordering::Greater,
+        (false, false) => a_digits
+            .len()
+            .cmp(&b_digits.len())
+            .then_with(|| a_digits.cmp(b_digits)),
+        (true, true) => b_digits
+            .len()
+            .cmp(&a_digits.len())
+            .then_with(|| b_digits.cmp(a_digits)),
+    }
+}
+
+impl<'a> NumKind<'a> {
     fn as_f64(self) -> f64 {
         match self {
             NumKind::Int(i) => i as f64,
             NumKind::Uint(u) => u as f64,
+            NumKind::BigInt(s) => s.parse::<f64>().unwrap_or(f64::NAN),
             NumKind::Float(f) => f,
         }
     }
 
-    fn eq(self, other: NumKind) -> bool {
+    fn eq(self, other: NumKind<'_>) -> bool {
         match (self, other) {
             (NumKind::Int(a), NumKind::Int(b)) => a == b,
             (NumKind::Uint(a), NumKind::Uint(b)) => a == b,
             (NumKind::Int(a), NumKind::Uint(b)) => a >= 0 && (a as u64) == b,
             (NumKind::Uint(a), NumKind::Int(b)) => b >= 0 && a == (b as u64),
+            (NumKind::BigInt(a), NumKind::BigInt(b)) => {
+                cmp_decimal_int_strs(a, b) == Ordering::Equal
+            }
+            (NumKind::BigInt(_), NumKind::Int(_) | NumKind::Uint(_))
+            | (NumKind::Int(_) | NumKind::Uint(_), NumKind::BigInt(_)) => false,
             _ => self.as_f64() == other.as_f64(),
         }
     }
 
-    fn cmp(self, other: NumKind) -> Option<Ordering> {
+    fn cmp(self, other: NumKind<'_>) -> Option<Ordering> {
         match (self, other) {
             (NumKind::Int(a), NumKind::Int(b)) => Some(a.cmp(&b)),
             (NumKind::Uint(a), NumKind::Uint(b)) => Some(a.cmp(&b)),
@@ -459,6 +528,21 @@ impl NumKind {
                     Some(Ordering::Greater)
                 } else {
                     Some(a.cmp(&(b as u64)))
+                }
+            }
+            (NumKind::BigInt(a), NumKind::BigInt(b)) => Some(cmp_decimal_int_strs(a, b)),
+            (NumKind::BigInt(a), NumKind::Int(_) | NumKind::Uint(_)) => {
+                if a.starts_with('-') {
+                    Some(Ordering::Less)
+                } else {
+                    Some(Ordering::Greater)
+                }
+            }
+            (NumKind::Int(_) | NumKind::Uint(_), NumKind::BigInt(b)) => {
+                if b.starts_with('-') {
+                    Some(Ordering::Greater)
+                } else {
+                    Some(Ordering::Less)
                 }
             }
             _ => self.as_f64().partial_cmp(&other.as_f64()),
@@ -816,6 +900,8 @@ fn json_eq(a: &Value, b: &Value) -> bool {
                 xi == yi
             } else if let (Some(xu), Some(yu)) = (x.as_u64(), y.as_u64()) {
                 xu == yu
+            } else if is_json_integer_str(x.as_str()) && is_json_integer_str(y.as_str()) {
+                cmp_decimal_int_strs(x.as_str(), y.as_str()) == Ordering::Equal
             } else if let (Some(xf), Some(yf)) = (x.as_f64(), y.as_f64()) {
                 xf == yf
             } else {
@@ -956,6 +1042,12 @@ fn eval_json_function<'a, 'de>(
                     }
                 }
                 NumKind::Uint(u) => Value::Number(Number::from(u)),
+                NumKind::BigInt(s) => s
+                    .strip_prefix('-')
+                    .unwrap_or(s)
+                    .parse::<Number>()
+                    .map(Value::Number)
+                    .unwrap_or(Value::Null),
                 NumKind::Float(f) => Number::from_f64(f.abs())
                     .map(Value::Number)
                     .unwrap_or(Value::Null),
@@ -1007,7 +1099,7 @@ fn eval_json_function<'a, 'de>(
                 return Err(type_err(name, v, &["number"]));
             };
             match n {
-                NumKind::Int(_) | NumKind::Uint(_) => Ok(v.clone()),
+                NumKind::Int(_) | NumKind::Uint(_) | NumKind::BigInt(_) => Ok(v.clone()),
                 NumKind::Float(f) => Ok(JVal::Owned(f64_to_int_json(f.ceil()))),
             }
         }
@@ -1018,7 +1110,7 @@ fn eval_json_function<'a, 'de>(
                 return Err(type_err(name, v, &["number"]));
             };
             match n {
-                NumKind::Int(_) | NumKind::Uint(_) => Ok(v.clone()),
+                NumKind::Int(_) | NumKind::Uint(_) | NumKind::BigInt(_) => Ok(v.clone()),
                 NumKind::Float(f) => Ok(JVal::Owned(f64_to_int_json(f.floor()))),
             }
         }
@@ -1281,6 +1373,16 @@ fn eval_json_function<'a, 'de>(
                     match n {
                         NumKind::Int(i) => int_sum += i as i128,
                         NumKind::Uint(u) => int_sum += u as i128,
+                        NumKind::BigInt(s) => {
+                            if let Some(next) =
+                                s.parse::<i128>().ok().and_then(|v| int_sum.checked_add(v))
+                            {
+                                int_sum = next;
+                            } else {
+                                is_float = true;
+                                float_sum = (int_sum as f64) + n.as_f64();
+                            }
+                        }
                         NumKind::Float(f) => {
                             is_float = true;
                             float_sum = (int_sum as f64) + f;
@@ -1299,7 +1401,9 @@ fn eval_json_function<'a, 'de>(
             } else if let Ok(u) = u64::try_from(int_sum) {
                 Value::Number(Number::from(u))
             } else {
-                Number::from_f64(int_sum as f64)
+                int_sum
+                    .to_string()
+                    .parse::<Number>()
                     .map(Value::Number)
                     .unwrap_or(Value::Null)
             };
@@ -1333,6 +1437,11 @@ fn eval_json_function<'a, 'de>(
                 let trimmed = s.trim();
                 if let Ok(i) = trimmed.parse::<i64>() {
                     return Ok(JVal::Owned(Value::Number(Number::from(i))));
+                }
+                if is_json_integer_str(trimmed) {
+                    if let Ok(num) = trimmed.parse::<Number>() {
+                        return Ok(JVal::Owned(Value::Number(num)));
+                    }
                 }
                 if let Ok(f) = trimmed.parse::<f64>() {
                     if f.is_finite() {

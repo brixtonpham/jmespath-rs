@@ -1,6 +1,6 @@
 [package]
 name = "jmespath-rs"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.85"
 description = "Fast, safe, drop-in Rust replacement for Python's jmespath with direct PyO3 evaluation and zero reference cycles"
@@ -17,7 +17,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 pyo3 = { version = "0.30", optional = true, features = ["abi3-py39"] }
 serde = "1"
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
 
 [features]
 default = []
