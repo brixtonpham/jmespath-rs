@@ -1,5 +1,8 @@
 # jmespath-rs
 
+[![PyPI version](https://img.shields.io/pypi/v/jmespath-rs.svg)](https://pypi.org/project/jmespath-rs/)
+[![PyPI downloads/month](https://img.shields.io/pypi/dm/jmespath-rs.svg)](https://pypistats.org/packages/jmespath-rs)
+[![Total downloads](https://static.pepy.tech/badge/jmespath-rs)](https://pepy.tech/projects/jmespath-rs)
 [![CI](https://github.com/brixtonpham/jmespath-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/brixtonpham/jmespath-rs/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
