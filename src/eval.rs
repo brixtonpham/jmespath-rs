@@ -78,7 +78,7 @@ impl<'py> EvalOptions<'py> {
 }
 
 /// Wrapper for an expression reference (`&expr`) passed to Python `custom_functions`.
-#[pyclass(name = "_Expression")]
+#[pyclass(name = "_Expression", frozen)]
 pub struct PyRustExpression {
     ast: Arc<Ast>,
     dict_cls: Option<Py<PyAny>>,

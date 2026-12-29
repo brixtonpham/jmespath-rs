@@ -308,7 +308,7 @@ mod py_bindings {
         super::cache_len()
     }
 
-    #[pymodule]
+    #[pymodule(gil_used = false)]
     fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_class::<CompiledExpression>()?;
         m.add_class::<PyRustExpression>()?;
