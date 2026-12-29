@@ -37,7 +37,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: python -m pip install --upgrade pip maturin pytest ruff jmespath
       - run: ruff check python tests benchmarks
-      - run: maturin build --release --out dist
+      - run: maturin build --release --out dist -i python
       - run: python -m pip install --no-index --find-links dist jmespath-rs
       - run: python -m pytest
 
